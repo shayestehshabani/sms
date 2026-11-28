@@ -15,10 +15,21 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
 
-    // کلمات تبلیغاتی - هر چی خواستی اضافه کن
-    static final String[] PROMO_KEYWORDS = {
+    // کلمات تبلیغاتی قوی: وجود یکی از اینها برای فرستنده غیرموبایل کافیه
+    static final String[] PROMO_STRONG = {
         "تخفیف", "حراج", "شگفت", "بشتابید", "فرصت محدود", "فروش ویژه",
-        "خرید", "جایزه", "قرعه", "کد تخفیف", "لغو 11", "لغو۱۱", "رایگان"
+        "جایزه", "قرعه", "رایگان", "جشنواره", "پیشنهاد ویژه", "هدیه",
+        "ارسال رایگان", "کد تخفیف", "عیدانه", "یلدا", "بلک فرایدی"
+    };
+    // کلمات ضعیف: فقط همراه لینک یا کلمه قوی حساب می‌شن
+    static final String[] PROMO_WEAK = {
+        "خرید", "سفارش", "ثبت نام", "ثبت‌نام", "عضویت", "فروشگاه", "کمپین"
+    };
+    // کلمات پیام‌های بانکی و خدماتی
+    static final String[] BANK_WORDS = {
+        "رمز", "کد تایید", "کد تأیید", "رمز پویا", "رمز یکبار", "واریز", "برداشت",
+        "مانده", "موجودی", "بانک", "حساب", "کارت", "تراکنش", "ریال", "انتقال",
+        "پرداخت", "قبض", "otp", "verification", "code"
     };
 
     // شماره‌هایی که همیشه مهم حساب بشن (۱۰ رقم آخر، مثلا "9123456789")
@@ -27,8 +38,9 @@ public class MainActivity extends Activity {
     ));
 
     static final Pattern MOBILE = Pattern.compile("^(0098|98|0)?9\\d{9}$");
+    static final Pattern OPTOUT = Pattern.compile("لغو\\s*11");
     static final Pattern LINK = Pattern.compile(
-        "(https?://|www\\.|\\b[a-z0-9-]+\\.(ir|com|net|me)/)", Pattern.CASE_INSENSITIVE);
+        "(https?://|www\\.|\\b[a-z0-9-]+\\.(ir|com|net|me|org)\\b)", Pattern.CASE_INSENSITIVE);
 
     List<String> important = new ArrayList<>();
     List<String> promo = new ArrayList<>();
@@ -78,15 +90,18 @@ public class MainActivity extends Activity {
         else Toast.makeText(this, "برای کار برنامه، دسترسی‌ها لازم است", Toast.LENGTH_LONG).show();
     }
 
-    // تبدیل ارقام فارسی و عربی به انگلیسی
+    // یکسان‌سازی ارقام و حروف عربی/فارسی و حذف نیم‌فاصله
     String normalize(String s) {
         StringBuilder sb = new StringBuilder();
         for (char ch : s.toCharArray()) {
             if (ch >= '۰' && ch <= '۹') sb.append((char) ('0' + (ch - '۰')));
             else if (ch >= '٠' && ch <= '٩') sb.append((char) ('0' + (ch - '٠')));
+            else if (ch == 'ي') sb.append('ی');
+            else if (ch == 'ك') sb.append('ک');
+            else if (ch == '\u200c') sb.append(' ');
             else sb.append(ch);
         }
-        return sb.toString();
+        return sb.toString().toLowerCase();
     }
 
     String last10(String s) {
@@ -97,6 +112,12 @@ public class MainActivity extends Activity {
     boolean isMobile(String s) {
         String d = normalize(s).replace("+", "").replace(" ", "").replace("-", "");
         return MOBILE.matcher(d).matches();
+    }
+
+    int count(String t, String[] words) {
+        int n = 0;
+        for (String w : words) if (t.contains(normalize(w))) n++;
+        return n;
     }
 
     Set<String> loadContacts() {
@@ -114,10 +135,30 @@ public class MainActivity extends Activity {
         return set;
     }
 
-    boolean looksPromo(String body) {
+    // 0 = مهم، 1 = تبلیغاتی، 2 = سایر
+    int classify(String sender, String body, Set<String> contacts) {
+        String key = last10(sender);
+        if (contacts.contains(key) || WHITELIST.contains(key)) return 0;
+
         String t = normalize(body);
-        for (String k : PROMO_KEYWORDS) if (t.contains(k)) return true;
-        return LINK.matcher(t).find() && t.contains("خرید");
+        boolean optOut = OPTOUT.matcher(t).find();
+        boolean link = LINK.matcher(t).find();
+        int strong = count(t, PROMO_STRONG);
+        int weak = count(t, PROMO_WEAK);
+        int bank = count(t, BANK_WORDS);
+
+        if (isMobile(sender)) {
+            // شماره موبایل ذخیره‌نشده: فقط اگر شواهد تبلیغاتی قوی باشه
+            if (optOut || strong >= 2 || (link && (strong + weak) >= 1)) return 1;
+            return 0;
+        }
+
+        // سرشماره یا نام فرستنده (بانک، فروشگاه، ...)
+        if (optOut) return 1;
+        if (bank >= 1 && strong == 0) return 0;
+        if (strong >= 1 || (link && weak >= 1)) return 1;
+        if (bank >= 1) return 0;
+        return 2;
     }
 
     void load() {
@@ -132,9 +173,9 @@ public class MainActivity extends Activity {
                 if (sender == null) continue;
                 String body = c.getString(1) == null ? "" : c.getString(1);
                 String item = sender + "\n" + body;
-                String key = last10(sender);
-                if (contacts.contains(key) || WHITELIST.contains(key) || isMobile(sender)) important.add(item);
-                else if (looksPromo(body)) promo.add(item);
+                int cat = classify(sender, body, contacts);
+                if (cat == 0) important.add(item);
+                else if (cat == 1) promo.add(item);
                 else other.add(item);
             }
             c.close();
