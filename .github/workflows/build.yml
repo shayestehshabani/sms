@@ -1,0 +1,48 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-28" "build-tools;28.0.3"
+
+      - name: Build APK
+        run: |
+          BT="$ANDROID_HOME/build-tools/28.0.3"
+          AJAR="$ANDROID_HOME/platforms/android-28/android.jar"
+          mkdir -p obj out
+
+          javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJAR" \
+            -d obj src/com/example/smsfilter/MainActivity.java
+          jar cf out/classes.jar -C obj .
+
+          "$BT/d8" --lib "$AJAR" --output out out/classes.jar
+
+          "$BT/aapt" package -f -M AndroidManifest.xml -I "$AJAR" -F out/app-unsigned.apk
+          (cd out && "$BT/aapt" add app-unsigned.apk classes.dex)
+
+          "$BT/zipalign" -f 4 out/app-unsigned.apk out/app-aligned.apk
+
+          keytool -genkeypair -keystore my.jks -alias k -keyalg RSA -keysize 2048 \
+            -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=smsfilter"
+          "$BT/apksigner" sign --ks my.jks --ks-pass pass:123456 \
+            --out smsfilter.apk out/app-aligned.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smsfilter-apk
+          path: smsfilter.apk
